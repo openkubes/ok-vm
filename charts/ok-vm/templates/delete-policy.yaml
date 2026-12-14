@@ -1,0 +1,32 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "ok-vm.policy" . }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["vm.openkubes.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["DELETE"]
+        resources: ["openkubesvms"]
+        scope: Namespaced
+  matchConditions:
+    - name: managed-namespace
+      expression: 'request.namespace in {{ toJson .Values.managedNamespaces }}'
+  validations:
+    - expression: >-
+        has(oldObject.spec.deletionProtection) && !oldObject.spec.deletionProtection &&
+        oldObject.spec.powerState == 'Stopped' &&
+        has(oldObject.status) && has(oldObject.status.conditions) &&
+        oldObject.status.conditions.exists(c, c.type == 'Stopped' && c.status == 'True' &&
+          has(c.observedGeneration) && c.observedGeneration == oldObject.metadata.generation)
+      message: Set powerState to Stopped, disable deletionProtection, and wait for the current Stopped condition before deleting.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "ok-vm.policy" . }}
+spec:
+  policyName: {{ include "ok-vm.policy" . }}
+  validationActions: ["Deny"]

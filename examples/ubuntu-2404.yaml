@@ -1,0 +1,16 @@
+apiVersion: vm.openkubes.io/v1alpha1
+kind: OpenKubesVM
+metadata:
+  name: ubuntu-demo
+spec:
+  image: Ubuntu2404AMD64
+  compute:
+    vcpu: 2
+    memoryMiB: 2048
+  storage:
+    # storageClass defaults to ok-storage-block.
+    sizeGiB: 20
+  network:
+    profile: Pod
+  powerState: Stopped
+  deletionProtection: true

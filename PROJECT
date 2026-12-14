@@ -1,0 +1,16 @@
+domain: openkubes.io
+layout:
+- go.kubebuilder.io/v4
+projectName: ok-vm
+repo: github.com/openkubes/ok-vm
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: openkubes.io
+  group: vm
+  kind: OpenKubesVM
+  path: github.com/openkubes/ok-vm/api/v1alpha1
+  version: v1alpha1
+version: "3"

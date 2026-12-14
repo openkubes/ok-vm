@@ -1,0 +1,12 @@
+image:
+  repository: ghcr.io/openkubes/ok-vm
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+managedNamespaces: []
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi

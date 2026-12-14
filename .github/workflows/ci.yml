@@ -1,0 +1,28 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.19.0
+      - name: Check generated API and dependencies
+        run: |
+          make generate
+          go mod tidy
+          git diff --exit-code
+      - run: make test build
+      - run: helm lint charts/ok-vm --strict --set 'managedNamespaces[0]=ok-vm-test'
+      - run: make integration
+      - run: helm package charts/ok-vm
