@@ -1,0 +1,234 @@
+//go:build integration
+
+package controller
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/utils/ptr"
+	virt "kubevirt.io/api/core/v1"
+	cdi "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	vmv1 "github.com/openkubes/ok-vm/api/v1alpha1"
+)
+
+func TestAPIAndReconciliation(t *testing.T) {
+	env := &envtest.Environment{
+		UseExistingCluster:       ptr.To(false),
+		CRDDirectoryPaths:        []string{"testdata", filepath.Join("..", "..", "charts", "ok-vm", "crds")},
+		ErrorIfCRDPathMissing:    true,
+		BinaryAssetsDirectory:    os.Getenv("KUBEBUILDER_ASSETS"),
+		ControlPlaneStartTimeout: 20 * time.Second,
+		ControlPlaneStopTimeout:  10 * time.Second,
+	}
+	config, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+
+	scheme := runtime.NewScheme()
+	for _, register := range []func(*runtime.Scheme) error{corev1.AddToScheme, vmv1.AddToScheme, virt.AddToScheme, cdi.AddToScheme} {
+		must(t, register(scheme))
+	}
+	api, err := client.New(config, client.Options{Scheme: scheme})
+	must(t, err)
+	must(t, api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ok-vm-test"}}))
+	installPolicy(t, ctx, api)
+	r := &Reconciler{Client: api, Reader: api}
+	reconcile := func(t *testing.T, vm *vmv1.OpenKubesVM) {
+		t.Helper()
+		for i := 0; i < 8; i++ {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(vm)})
+			must(t, err)
+		}
+		must(t, api.Get(ctx, client.ObjectKeyFromObject(vm), vm))
+	}
+
+	t.Run("protected lifecycle and retained disk", func(t *testing.T) {
+		vm := sampleVM("demo")
+		must(t, api.Create(ctx, vm))
+		if vm.Spec.PowerState != vmv1.Stopped || !ptr.Deref(vm.Spec.DeletionProtection, false) {
+			t.Fatalf("unexpected API defaults: %+v", vm.Spec)
+		}
+		edited := vm.DeepCopy()
+		edited.Spec.Storage.SizeGiB++
+		if err := api.Update(ctx, edited); !apierrors.IsInvalid(err) {
+			t.Fatalf("disk resize should be rejected, got %v", err)
+		}
+		reconcile(t, vm)
+
+		key := client.ObjectKeyFromObject(vm)
+		native := &virt.VirtualMachine{}
+		must(t, api.Get(ctx, key, native))
+		volume := &cdi.DataVolume{}
+		volumeKey := client.ObjectKey{Namespace: vm.Namespace, Name: "demo-root"}
+		must(t, api.Get(ctx, volumeKey, volume))
+		if vm.Status.RootVolumeUID != string(volume.UID) || vm.Status.VirtualMachineUID != string(native.UID) ||
+			!matchesStrategy(native, virt.RunStrategyHalted) || len(volume.OwnerReferences) != 0 ||
+			!meta.IsStatusConditionTrue(vm.Status.Conditions, conditionStopped) {
+			t.Fatalf("unexpected initial VM and disk state: %+v", vm.Status)
+		}
+		if err := api.Delete(ctx, vm); !apierrors.IsInvalid(err) && !apierrors.IsForbidden(err) {
+			t.Fatalf("protected deletion should be denied by admission, got %v", err)
+		}
+
+		claim := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: volume.Name, Namespace: volume.Namespace,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(volume, cdi.SchemeGroupVersion.WithKind("DataVolume"))},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   volume.Spec.Storage.Resources,
+			},
+		}
+		must(t, api.Create(ctx, claim))
+		claim.Status.Phase = corev1.ClaimBound
+		must(t, api.Status().Update(ctx, claim))
+		volume.Status.Phase = cdi.Succeeded
+		must(t, api.Status().Update(ctx, volume))
+		vm.Spec.PowerState = vmv1.Running
+		must(t, api.Update(ctx, vm))
+		reconcile(t, vm)
+
+		live := &virt.VirtualMachine{}
+		must(t, api.Get(ctx, key, live))
+		if live.UID != native.UID || !matchesStrategy(live, virt.RunStrategyAlways) ||
+			vm.Status.RootPVCUID != string(claim.UID) || !meta.IsStatusConditionTrue(vm.Status.Conditions, conditionStorage) {
+			t.Fatalf("start changed a resource identity or missed storage readiness: %+v", vm.Status)
+		}
+		revision := live.ResourceVersion
+		statusRevision := vm.ResourceVersion
+		reconcile(t, vm)
+		must(t, api.Get(ctx, key, live))
+		if live.ResourceVersion != revision || vm.ResourceVersion != statusRevision {
+			t.Fatal("steady-state reconciliation wrote the VM or parent status")
+		}
+		vm.Spec.PowerState = vmv1.Stopped
+		vm.Spec.DeletionProtection = ptr.To(false)
+		must(t, api.Update(ctx, vm))
+		if err := api.Delete(ctx, vm); !apierrors.IsInvalid(err) && !apierrors.IsForbidden(err) {
+			t.Fatalf("stale observation should block deletion, got %v", err)
+		}
+		reconcile(t, vm)
+		must(t, api.Get(ctx, key, live))
+		if live.UID != native.UID || !matchesStrategy(live, virt.RunStrategyHalted) {
+			t.Fatal("stop replaced the VirtualMachine or failed to halt it")
+		}
+		must(t, api.Delete(ctx, vm))
+		for i := 0; i < 3; i++ {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			must(t, err)
+		}
+		wantMissing(t, api.Get(ctx, key, vm))
+		wantMissing(t, api.Get(ctx, key, live))
+		must(t, api.Get(ctx, volumeKey, volume))
+		must(t, api.Get(ctx, volumeKey, claim))
+		if string(volume.UID) != vm.Status.RootVolumeUID || string(claim.UID) != vm.Status.RootPVCUID {
+			t.Fatal("managed VM deletion did not retain the original disk")
+		}
+	})
+
+	t.Run("native VM is never adopted", func(t *testing.T) {
+		vm := sampleVM("existing")
+		native := makeVM(vm, "amd64", "")
+		must(t, api.Create(ctx, native))
+		must(t, api.Create(ctx, vm))
+		reconcile(t, vm)
+		check := &virt.VirtualMachine{}
+		must(t, api.Get(ctx, client.ObjectKeyFromObject(vm), check))
+		ready := meta.FindStatusCondition(vm.Status.Conditions, conditionReady)
+		if ready == nil || ready.Reason != "VirtualMachineConflict" || len(check.OwnerReferences) != 0 ||
+			check.ResourceVersion != native.ResourceVersion {
+			t.Fatalf("unexpected treatment of existing VM: %+v", vm.Status)
+		}
+		wantMissing(t, api.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: "existing-root"}, &cdi.DataVolume{}))
+	})
+
+	t.Run("missing managed disk is not replaced", func(t *testing.T) {
+		vm := sampleVM("missing-root")
+		must(t, api.Create(ctx, vm))
+		reconcile(t, vm)
+		volumeKey := client.ObjectKey{Namespace: vm.Namespace, Name: rootVolumeName(vm)}
+		volume := &cdi.DataVolume{}
+		must(t, api.Get(ctx, volumeKey, volume))
+		must(t, api.Delete(ctx, volume))
+		reconcile(t, vm)
+		ready := meta.FindStatusCondition(vm.Status.Conditions, conditionReady)
+		if ready == nil || ready.Reason != "RootVolumeMissing" {
+			t.Fatalf("the missing disk was not reported: %+v", vm.Status)
+		}
+		wantMissing(t, api.Get(ctx, volumeKey, volume))
+	})
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantMissing(t *testing.T, err error) {
+	t.Helper()
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("expected NotFound, got %v", err)
+	}
+}
+
+func installPolicy(t *testing.T, ctx context.Context, api client.Client) {
+	t.Helper()
+	content, err := os.ReadFile(os.Getenv("OK_VM_TEST_POLICY"))
+	must(t, err)
+	decoder := yamlutil.NewYAMLOrJSONDecoder(bytes.NewReader(content), 4096)
+	for {
+		var data json.RawMessage
+		err := decoder.Decode(&data)
+		if err == io.EOF {
+			break
+		}
+		must(t, err)
+		if len(data) == 0 {
+			continue
+		}
+		object := &unstructured.Unstructured{}
+		must(t, object.UnmarshalJSON(data))
+		must(t, api.Create(ctx, object))
+	}
+	// The API server installs the admission binding asynchronously.
+	probe := sampleVM("admission-probe")
+	must(t, api.Create(ctx, probe))
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		err := api.Delete(ctx, probe, client.DryRunAll)
+		if apierrors.IsForbidden(err) || apierrors.IsInvalid(err) {
+			return
+		}
+		must(t, err)
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("the rendered delete policy did not become active")
+}
