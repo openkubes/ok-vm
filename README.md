@@ -27,6 +27,12 @@ Provide a public SSH key file. The optional third argument selects `amd64` or `a
 
 The controller checks the selected StorageClass and the CDI StorageProfile for compatible access and volume modes. The persistent classes must also advertise expansion and a Retain reclaim policy. Volume replication and snapshot/restore qualification belong to the ok-storage deployment. An unavailable or incompatible class prevents provisioning or power-on and is reported in `StorageReady`. See [the example manifest](examples/ubuntu-2404.yaml).
 
+### GPU-node qualification
+
+The [OK-136 development profile](https://github.com/openkubes/ok-cluster/blob/main/docs/adoption/OK-136/ok-iot-runbook.md) pins an amd64 VM to `ok-gpu`. Its existing `ok-storage-block-gpu-test` class keeps one replica on the `openkubes-gpu-demo` Longhorn node. Verify the node tag, available capacity and CDI access modes before use. A node or disk failure can make the VM and its data unavailable. The class uses a Delete reclaim policy when the claim is removed.
+
+Enable the Helm value `gpuQualificationNamespace` for one managed test namespace. Each VM must explicitly set `spec.schedulingProfile: ok-gpu-single-replica` and `spec.storage.storageClass: ok-storage-block-gpu-test`. Use the default `ok-storage-block` contract for replicated-storage acceptance.
+
 ```bash
 ./examples/render-ubuntu.sh ubuntu-demo "$HOME/.ssh/id_ed25519.pub" |
   kubectl --context "$INFRA_CONTEXT" -n vm-lab apply -f -

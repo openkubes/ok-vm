@@ -109,14 +109,24 @@ ethernets:
     dhcp4: true
 `
 
+const (
+	hostnameLabel        = "kubernetes.io/hostname"
+	gpuQualificationNode = "ok-gpu"
+)
+
 func makeVM(vm *vmv1.OpenKubesVM, architecture, userData string) *virt.VirtualMachine {
 	guestMemory := resource.NewQuantity(int64(vm.Spec.Compute.MemoryMiB)<<20, resource.BinarySI)
+	var nodeSelector map[string]string
+	if vm.Spec.SchedulingProfile == vmv1.SchedulingGPUSingleReplica {
+		nodeSelector = map[string]string{hostnameLabel: gpuQualificationNode}
+	}
 	return &virt.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: vm.Name, Namespace: vm.Namespace},
 		Spec: virt.VirtualMachineSpec{
 			RunStrategy: ptr.To(desiredStrategy(vm)),
 			Template: &virt.VirtualMachineInstanceTemplateSpec{Spec: virt.VirtualMachineInstanceSpec{
 				Architecture: architecture,
+				NodeSelector: nodeSelector,
 				Domain: virt.DomainSpec{
 					CPU:    &virt.CPU{Cores: vm.Spec.Compute.VCPU},
 					Memory: &virt.Memory{Guest: guestMemory},

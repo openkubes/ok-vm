@@ -4,6 +4,7 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 managedNamespaces: []
+gpuQualificationNamespace: ""
 resources:
   requests:
     cpu: 50m

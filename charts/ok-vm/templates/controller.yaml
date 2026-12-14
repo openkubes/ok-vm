@@ -32,6 +32,10 @@ spec:
           env:
             - name: MANAGED_NAMESPACES
               value: {{ join "," .Values.managedNamespaces | quote }}
+            {{- with .Values.gpuQualificationNamespace }}
+            - name: GPU_QUALIFICATION_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:

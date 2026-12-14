@@ -102,6 +102,13 @@ spec:
                 - Running
                 - Stopped
                 type: string
+              schedulingProfile:
+                description: |-
+                  SchedulingProfile opts into development placement and single-replica
+                  storage. An omitted profile uses normal KubeVirt scheduling.
+                enum:
+                - ok-gpu-single-replica
+                type: string
               ssh:
                 properties:
                   publicKeys:
@@ -129,12 +136,14 @@ spec:
                   storageClass:
                     default: ok-storage-block
                     description: |-
-                      StorageClass selects the stable ok-storage contract. Local storage is
-                      node-local, non-replicated and suitable only for reproducible data.
+                      StorageClass selects the ok-storage contract. Local storage is node-local
+                      and suitable only for reproducible data. The GPU test class requires the
+                      matching qualification scheduling profile.
                     enum:
                     - ok-storage-block
                     - ok-storage-shared
                     - ok-storage-local
+                    - ok-storage-block-gpu-test
                     type: string
                   volumeMode:
                     description: |-
@@ -159,6 +168,13 @@ spec:
             - message: first-boot SSH access is immutable
               rule: has(self.ssh) == has(oldSelf.ssh) && (!has(self.ssh) || self.ssh
                 == oldSelf.ssh)
+            - message: ok-storage-block-gpu-test and ok-gpu-single-replica must be
+                explicitly selected together
+              rule: (self.storage.storageClass == 'ok-storage-block-gpu-test') ==
+                has(self.schedulingProfile)
+            - message: the scheduling profile is immutable
+              rule: has(self.schedulingProfile) == has(oldSelf.schedulingProfile)
+                && (!has(self.schedulingProfile) || self.schedulingProfile == oldSelf.schedulingProfile)
           status:
             properties:
               conditions:

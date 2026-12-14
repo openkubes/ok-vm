@@ -37,6 +37,10 @@ func run() error {
 		}
 		namespaces[namespace] = cache.Config{}
 	}
+	qualificationNamespace := os.Getenv("GPU_QUALIFICATION_NAMESPACE")
+	if _, managed := namespaces[qualificationNamespace]; qualificationNamespace != "" && !managed {
+		return fmt.Errorf("GPU_QUALIFICATION_NAMESPACE must be one of the managed namespaces")
+	}
 	scheme := runtime.NewScheme()
 	for _, register := range []func(*runtime.Scheme) error{corev1.AddToScheme, storagev1.AddToScheme, vmv1.AddToScheme, virt.AddToScheme, cdi.AddToScheme} {
 		if err := register(scheme); err != nil {
@@ -58,7 +62,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	reconciler := &controller.Reconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}
+	reconciler := &controller.Reconciler{
+		Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), GPUQualificationNamespace: qualificationNamespace,
+	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		return err
 	}

@@ -21,13 +21,22 @@ type resolvedStorage struct {
 	message string
 }
 
-func (r *Reconciler) resolveStorage(ctx context.Context, spec vmv1.Storage, existingMode corev1.PersistentVolumeMode) (resolvedStorage, error) {
+func (r *Reconciler) resolveStorage(ctx context.Context, vm *vmv1.OpenKubesVM, existingMode corev1.PersistentVolumeMode) (resolvedStorage, error) {
+	spec := vm.Spec.Storage
 	className := storageClassName(spec)
 	access := corev1.ReadWriteOnce
+	gpuTest := className == vmv1.StorageGPUTest
+	if gpuTest != (vm.Spec.SchedulingProfile == vmv1.SchedulingGPUSingleReplica) {
+		return resolvedStorage{reason: "QualificationProfileMismatch", message: "Select the GPU test storage class and scheduling profile together."}, nil
+	}
 	switch className {
 	case vmv1.StorageBlock, vmv1.StorageLocal:
 	case vmv1.StorageShared:
 		access = corev1.ReadWriteMany
+	case vmv1.StorageGPUTest:
+		if r.GPUQualificationNamespace == "" || vm.Namespace != r.GPUQualificationNamespace {
+			return resolvedStorage{reason: "QualificationProfileDisabled", message: "The GPU test profile requires a dedicated, enabled qualification namespace."}, nil
+		}
 	default:
 		return resolvedStorage{reason: "UnsupportedStorageClass", message: "Select a stable ok-storage contract."}, nil
 	}
@@ -40,7 +49,13 @@ func (r *Reconciler) resolveStorage(ctx context.Context, spec vmv1.Storage, exis
 	if class == nil || !class.DeletionTimestamp.IsZero() {
 		return resolvedStorage{reason: "StorageClassUnavailable", message: "The selected ok-storage StorageClass is unavailable."}, nil
 	}
-	if className != vmv1.StorageLocal && (!ptr.Deref(class.AllowVolumeExpansion, false) ||
+	if gpuTest && (class.Provisioner != "driver.longhorn.io" ||
+		class.Parameters["numberOfReplicas"] != "1" || class.Parameters["nodeSelector"] != "openkubes-gpu-demo" ||
+		class.Parameters["diskSelector"] != "" || class.Labels["openkubes.io/high-availability"] != "false" ||
+		class.Labels["openkubes.io/lifecycle"] != "demo") {
+		return resolvedStorage{reason: "StorageClassIncompatible", message: "The GPU test class must match the OK-136 single-replica storage profile."}, nil
+	}
+	if !gpuTest && className != vmv1.StorageLocal && (!ptr.Deref(class.AllowVolumeExpansion, false) ||
 		ptr.Deref(class.ReclaimPolicy, corev1.PersistentVolumeReclaimDelete) != corev1.PersistentVolumeReclaimRetain) {
 		return resolvedStorage{reason: "StorageClassIncompatible", message: "Persistent ok-storage classes require expansion and Retain reclaim policy."}, nil
 	}
@@ -93,13 +108,14 @@ func selectVolumeMode(sets []cdi.ClaimPropertySet, access corev1.PersistentVolum
 	return "", false
 }
 
-func (r *Reconciler) validateVolumeStorage(ctx context.Context, spec vmv1.Storage, volume *cdi.DataVolume) (reason, message string, err error) {
+func (r *Reconciler) validateVolumeStorage(ctx context.Context, vm *vmv1.OpenKubesVM, volume *cdi.DataVolume) (reason, message string, err error) {
+	spec := vm.Spec.Storage
 	disk := volume.Spec.Storage
 	if disk == nil || ptr.Deref(disk.StorageClassName, "") != string(storageClassName(spec)) {
 		return "RootVolumeDrift", "The root DataVolume no longer uses the selected ok-storage class.", nil
 	}
 	currentMode := ptr.Deref(disk.VolumeMode, corev1.PersistentVolumeFilesystem)
-	storage, err := r.resolveStorage(ctx, spec, currentMode)
+	storage, err := r.resolveStorage(ctx, vm, currentMode)
 	if err != nil || storage.reason != "" {
 		return storage.reason, storage.message, err
 	}

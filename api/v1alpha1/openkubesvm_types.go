@@ -27,18 +27,25 @@ type Compute struct {
 	MemoryMiB int32 `json:"memoryMiB"`
 }
 
-// +kubebuilder:validation:Enum=ok-storage-block;ok-storage-shared;ok-storage-local
+// +kubebuilder:validation:Enum=ok-storage-block;ok-storage-shared;ok-storage-local;ok-storage-block-gpu-test
 type StorageClass string
 
 const (
-	StorageBlock  StorageClass = "ok-storage-block"
-	StorageShared StorageClass = "ok-storage-shared"
-	StorageLocal  StorageClass = "ok-storage-local"
+	StorageBlock   StorageClass = "ok-storage-block"
+	StorageShared  StorageClass = "ok-storage-shared"
+	StorageLocal   StorageClass = "ok-storage-local"
+	StorageGPUTest StorageClass = "ok-storage-block-gpu-test"
 )
 
+// +kubebuilder:validation:Enum=ok-gpu-single-replica
+type SchedulingProfile string
+
+const SchedulingGPUSingleReplica SchedulingProfile = "ok-gpu-single-replica"
+
 type Storage struct {
-	// StorageClass selects the stable ok-storage contract. Local storage is
-	// node-local, non-replicated and suitable only for reproducible data.
+	// StorageClass selects the ok-storage contract. Local storage is node-local
+	// and suitable only for reproducible data. The GPU test class requires the
+	// matching qualification scheduling profile.
 	// +optional
 	// +kubebuilder:default=ok-storage-block
 	StorageClass StorageClass `json:"storageClass,omitempty"`
@@ -69,6 +76,8 @@ type SSHAccess struct {
 	PublicKeys []string `json:"publicKeys"`
 }
 
+// +kubebuilder:validation:XValidation:rule="(self.storage.storageClass == 'ok-storage-block-gpu-test') == has(self.schedulingProfile)",message="ok-storage-block-gpu-test and ok-gpu-single-replica must be explicitly selected together"
+// +kubebuilder:validation:XValidation:rule="has(self.schedulingProfile) == has(oldSelf.schedulingProfile) && (!has(self.schedulingProfile) || self.schedulingProfile == oldSelf.schedulingProfile)",message="the scheduling profile is immutable"
 type OpenKubesVMSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="compute is immutable"
 	Compute Compute `json:"compute"`
@@ -76,6 +85,10 @@ type OpenKubesVMSpec struct {
 	Image Image `json:"image"`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="root storage is immutable"
 	Storage Storage `json:"storage"`
+	// SchedulingProfile opts into development placement and single-replica
+	// storage. An omitted profile uses normal KubeVirt scheduling.
+	// +optional
+	SchedulingProfile SchedulingProfile `json:"schedulingProfile,omitempty"`
 	// +optional
 	// +kubebuilder:default={profile:Pod}
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the network is immutable"
