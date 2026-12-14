@@ -98,6 +98,17 @@ func desiredStrategy(vm *vmv1.OpenKubesVM) virt.VirtualMachineRunStrategy {
 	return virt.RunStrategyHalted
 }
 
+// Ubuntu renders this NoCloud network configuration with systemd-networkd.
+// Match the virtio NIC independently of its guest-assigned interface name.
+const podNetworkData = `version: 2
+renderer: networkd
+ethernets:
+  pod:
+    match:
+      driver: virtio_net
+    dhcp4: true
+`
+
 func makeVM(vm *vmv1.OpenKubesVM, architecture, userData string) *virt.VirtualMachine {
 	guestMemory := resource.NewQuantity(int64(vm.Spec.Compute.MemoryMiB)<<20, resource.BinarySI)
 	return &virt.VirtualMachine{
@@ -115,7 +126,7 @@ func makeVM(vm *vmv1.OpenKubesVM, architecture, userData string) *virt.VirtualMa
 							{Name: "cloudinit", DiskDevice: virt.DiskDevice{Disk: &virt.DiskTarget{Bus: virt.DiskBusVirtio}}},
 						},
 						Interfaces: []virt.Interface{{
-							Name: "default", InterfaceBindingMethod: virt.InterfaceBindingMethod{Masquerade: &virt.InterfaceMasquerade{}},
+							Name: "default", Model: "virtio", InterfaceBindingMethod: virt.InterfaceBindingMethod{Masquerade: &virt.InterfaceMasquerade{}},
 							Ports: []virt.Port{{Name: "ssh", Port: 22}},
 						}},
 					},
@@ -123,7 +134,12 @@ func makeVM(vm *vmv1.OpenKubesVM, architecture, userData string) *virt.VirtualMa
 				Networks: []virt.Network{{Name: "default", NetworkSource: virt.NetworkSource{Pod: &virt.PodNetwork{}}}},
 				Volumes: []virt.Volume{
 					{Name: "rootdisk", VolumeSource: virt.VolumeSource{DataVolume: &virt.DataVolumeSource{Name: rootVolumeName(vm)}}},
-					{Name: "cloudinit", VolumeSource: virt.VolumeSource{CloudInitNoCloud: &virt.CloudInitNoCloudSource{UserData: userData}}},
+					{
+						Name: "cloudinit",
+						VolumeSource: virt.VolumeSource{CloudInitNoCloud: &virt.CloudInitNoCloudSource{
+							UserData: userData, NetworkData: podNetworkData,
+						}},
+					},
 				},
 			}},
 		},

@@ -12,6 +12,7 @@ import (
 	"k8s.io/utils/ptr"
 	virt "kubevirt.io/api/core/v1"
 	cdi "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
+	"sigs.k8s.io/yaml"
 
 	vmv1 "github.com/openkubes/ok-vm/api/v1alpha1"
 )
@@ -63,6 +64,39 @@ func TestGuestResources(t *testing.T) {
 	vm.Spec.PowerState = vmv1.Running
 	if got := desiredStrategy(vm); got != virt.RunStrategyAlways {
 		t.Errorf("Running rendered as %v", got)
+	}
+}
+
+func TestMasqueradePodNetworkConfiguresGuestDHCP(t *testing.T) {
+	native := makeVM(sampleVM("demo"), "amd64", "#cloud-config\n")
+	template := native.Spec.Template.Spec
+	iface := template.Domain.Devices.Interfaces[0]
+	if iface.Model != "virtio" || iface.Masquerade == nil || template.Networks[0].Pod == nil {
+		t.Fatalf("the cloud-init match expects a virtio pod interface using masquerade: %+v", iface)
+	}
+	var cloudInit *virt.CloudInitNoCloudSource
+	for _, volume := range template.Volumes {
+		if volume.Name == "cloudinit" {
+			cloudInit = volume.CloudInitNoCloud
+		}
+	}
+	if cloudInit == nil {
+		t.Fatal("missing NoCloud seed")
+	}
+	var network struct {
+		Version   int    `json:"version"`
+		Renderer  string `json:"renderer"`
+		Ethernets map[string]struct {
+			Match map[string]string `json:"match"`
+			DHCP4 bool              `json:"dhcp4"`
+		} `json:"ethernets"`
+	}
+	if err := yaml.UnmarshalStrict([]byte(cloudInit.NetworkData), &network); err != nil {
+		t.Fatal(err)
+	}
+	pod := network.Ethernets["pod"]
+	if network.Version != 2 || network.Renderer != "networkd" || !pod.DHCP4 || pod.Match["driver"] != "virtio_net" {
+		t.Fatalf("NoCloud network data must enable DHCPv4 on the virtio NIC: %+v", network)
 	}
 }
 

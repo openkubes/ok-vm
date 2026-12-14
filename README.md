@@ -36,7 +36,7 @@ kubectl --context "$INFRA_CONTEXT" -n vm-lab wait okvm/ubuntu-demo --for=conditi
 virtctl --context "$INFRA_CONTEXT" -n vm-lab ssh ubuntu@vm/ubuntu-demo
 ```
 
-The `Pod` profile uses masquerade and exposes SSH through authorized KubeVirt access. Each cloud-init boot identity uses the VM name as hostname and generates SSH host keys on first boot. Keep a separate known-hosts file when qualifying disposable guests.
+The `Pod` profile uses masquerade and exposes SSH through authorized KubeVirt access. The NoCloud seed configures IPv4 DHCP on the guest virtio interface. Each cloud-init boot identity uses the VM name as hostname and generates SSH host keys on first boot. Keep a separate known-hosts file when qualifying disposable guests.
 
 To remove the VM, request `Stopped`, explicitly set `deletionProtection: false`, wait for the current generation's `Stopped=True` condition, then use `kubectl delete okvm`. The DataVolume and PVC stay in the namespace for operator recovery. Name reuse is blocked while the retained disk occupies that VM name. Treat namespace deletion and removal of retained storage as separate data-destruction operations.
 
