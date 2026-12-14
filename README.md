@@ -46,6 +46,12 @@ The `Pod` profile uses masquerade and exposes SSH through authorized KubeVirt ac
 
 To remove the VM, request `Stopped`, explicitly set `deletionProtection: false`, wait for the current generation's `Stopped=True` condition, then use `kubectl delete okvm`. The DataVolume and PVC stay in the namespace for operator recovery. Name reuse is blocked while the retained disk occupies that VM name. Treat namespace deletion and removal of retained storage as separate data-destruction operations.
 
+### Protect BYOH VM identities
+
+Before enrollment, configure the guest network and record the UIDs of each ready VM, VMI, launcher and root disk. Enable the Helm values `byohProtection.namespace` and `byohProtection.names` for exactly that group of guests. Set `byohProtection.kubevirtNamespace` if KubeVirt uses a different namespace. Verify server-side denial of native halt, delete, eviction and replacement before handing the guests to BYOH.
+
+The admission policies hold the VM intent, native VM and VMI, root storage, and launcher in place regardless of controller availability. Automatic replacement is suspended while a guest is allocated. Give the enrollment operator only the permissions needed for enrollment and keep admission configuration under infrastructure administrator control. Verify that BYOH has released the hosts and completed cluster teardown before releasing the protection.
+
 ## Development
 
 Run `make generate test build` and `make integration` with Go, Helm and the Kubernetes API test binaries. The integration suite uses a disposable API server to exercise the generated CRD, the installed admission policy, and the reconciler. Guest boot, CDI import and networking require live qualification.

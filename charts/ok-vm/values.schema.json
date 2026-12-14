@@ -13,6 +13,19 @@
       "type": "string",
       "maxLength": 63,
       "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
+    },
+    "byohProtection": {
+      "type": "object",
+      "properties": {
+        "namespace": {"type": "string", "maxLength": 63, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"},
+        "names": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 58, "pattern": "^[a-z]([-a-z0-9]*[a-z0-9])?$"}
+        },
+        "kubevirtNamespace": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}
+      }
     }
   }
 }

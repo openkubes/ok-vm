@@ -1,0 +1,163 @@
+{{- $lock := .Values.byohProtection }}
+{{- if ne (empty $lock.namespace) (empty $lock.names) }}
+  {{- fail "byohProtection requires a namespace and at least one VM name" }}
+{{- end }}
+{{- if $lock.namespace }}
+  {{- if not (has $lock.namespace .Values.managedNamespaces) }}
+    {{- fail "byohProtection.namespace must be one of the managedNamespaces" }}
+  {{- end }}
+{{- $policy := printf "%s-byoh" (include "ok-vm.policy" .) }}
+{{- $roots := list }}
+{{- range $lock.names }}
+  {{- $roots = append $roots (printf "%s-root" .) }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policy }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["vm.openkubes.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["openkubesvms"]
+        scope: Namespaced
+      - apiGroups: ["kubevirt.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["virtualmachines", "virtualmachineinstances"]
+        scope: Namespaced
+      - apiGroups: ["cdi.kubevirt.io"]
+        apiVersions: ["v1beta1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["datavolumes"]
+        scope: Namespaced
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["persistentvolumeclaims"]
+        scope: Namespaced
+  matchConditions:
+    - name: enrollment-namespace
+      expression: 'request.namespace == {{ $lock.namespace | toJson }}'
+    - name: enrolled-vm-or-root-disk
+      expression: >-
+        (request.name != '' ? request.name : object.metadata.name) in
+        (request.resource.resource in ['datavolumes', 'persistentvolumeclaims'] ?
+        {{ $roots | toJson }} : {{ $lock.names | toJson }})
+  validations:
+    - expression: >-
+        request.operation == 'UPDATE' && object.spec == oldObject.spec &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+        (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+        (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])
+      message: An enrolled BYOH VM and its original root disk are protected from stop, deletion and replacement.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policy }}-runtime
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["kubevirt.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["virtualmachines/status", "virtualmachineinstances/status"]
+        scope: Namespaced
+  matchConditions:
+    - name: enrolled-vm
+      expression: 'request.namespace == {{ $lock.namespace | toJson }} && request.name in {{ $lock.names | toJson }}'
+  validations:
+    - expression: >-
+        request.userInfo.username in {{ list
+        (printf "system:serviceaccount:%s:kubevirt-controller" $lock.kubevirtNamespace)
+        (printf "system:serviceaccount:%s:kubevirt-handler" $lock.kubevirtNamespace) | toJson }}
+      message: Only KubeVirt runtime controllers may update the status of an enrolled BYOH VM.
+    - expression: >-
+        request.resource.resource != 'virtualmachines' ||
+        (has(dyn(object).status.stateChangeRequests) ? dyn(object).status.stateChangeRequests : []) ==
+        (has(dyn(oldObject).status.stateChangeRequests) ? dyn(oldObject).status.stateChangeRequests : [])
+      message: Queued native power changes are disabled for an enrolled BYOH VM.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policy }}-launcher
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["pods"]
+        scope: Namespaced
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods/eviction"]
+        scope: Namespaced
+      - apiGroups: ["kubevirt.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["virtualmachineinstancemigrations"]
+        scope: Namespaced
+  matchConditions:
+    - name: enrollment-namespace
+      expression: 'request.namespace == {{ $lock.namespace | toJson }}'
+    - name: enrolled-launcher
+      expression: >-
+        request.resource.resource == 'virtualmachineinstancemigrations' ?
+        object.spec.vmiName in {{ $lock.names | toJson }} :
+        {{ $lock.names | toJson }}.exists(vm,
+          request.name.matches('^virt-launcher-' + vm + '-[a-z0-9]{5}$') ||
+          (object != null && has(object.metadata.generateName) &&
+          object.metadata.generateName == 'virt-launcher-' + vm + '-') ||
+          (object != null && has(object.metadata.labels) && 'vm.kubevirt.io/name' in object.metadata.labels &&
+          object.metadata.labels['vm.kubevirt.io/name'] == vm) ||
+          (oldObject != null && has(oldObject.metadata.labels) && 'vm.kubevirt.io/name' in oldObject.metadata.labels &&
+          oldObject.metadata.labels['vm.kubevirt.io/name'] == vm))
+  validations:
+    - expression: >-
+        request.operation == 'UPDATE' && object.spec == oldObject.spec &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+        (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+        (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])
+      message: An enrolled BYOH VM's launcher cannot be evicted, deleted, migrated or replaced.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ $policy }}-namespace
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["DELETE"]
+        resources: ["namespaces"]
+        scope: Cluster
+  matchConditions:
+    - name: enrollment-namespace
+      expression: 'request.name == {{ $lock.namespace | toJson }}'
+  validations:
+    - expression: "false"
+      message: Release the BYOH enrollment protection before retiring this namespace.
+{{- range $suffix := list "" "-runtime" "-launcher" "-namespace" }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ $policy }}{{ $suffix }}
+spec:
+  policyName: {{ $policy }}{{ $suffix }}
+  validationActions: ["Deny"]
+{{- end }}
+{{- end }}

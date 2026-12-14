@@ -14,8 +14,10 @@ test:
 integration:
 	mkdir -p bin
 	$(HELM) template ok-vm charts/ok-vm --namespace ok-vm-system --set 'managedNamespaces[0]=ok-vm-test' -s templates/delete-policy.yaml > bin/delete-policy.yaml
+	$(HELM) template ok-vm charts/ok-vm --namespace ok-vm-system --set 'managedNamespaces[0]=ok-vm-test' --set byohProtection.namespace=ok-vm-test --set 'byohProtection.names={enrolled,enrolled-missing}' -s templates/byoh-protection.yaml > bin/byoh-protection.yaml
 	assets="$$($(SETUP_ENVTEST) use 1.35.0 -p path)" && \
 		KUBEBUILDER_ASSETS="$$assets" OK_VM_TEST_POLICY="$(CURDIR)/bin/delete-policy.yaml" \
+		OK_VM_TEST_BYOH_POLICY="$(CURDIR)/bin/byoh-protection.yaml" \
 		python3 scripts/test-process-group.py 120 $(GO) test -tags=integration -timeout=90s -count=1 -v ./internal/controller
 
 build:
