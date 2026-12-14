@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,6 +305,136 @@ func TestAPIAndReconciliation(t *testing.T) {
 		}
 		wantMissing(t, api.Get(ctx, volumeKey, volume))
 	})
+
+	t.Run("BYOH protection fences enrolled resources and allows other VMs", func(t *testing.T) {
+		vm := sampleVM("enrolled")
+		vm.Spec.PowerState = vmv1.Running
+		must(t, api.Create(ctx, vm))
+		native := makeVM(vm, "amd64", "")
+		must(t, api.Create(ctx, native))
+		instance := &virt.VirtualMachineInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: vm.Name, Namespace: vm.Namespace},
+		}
+		must(t, api.Create(ctx, instance))
+		volume := &cdi.DataVolume{
+			ObjectMeta: metav1.ObjectMeta{Name: rootVolumeName(vm), Namespace: vm.Namespace},
+		}
+		must(t, api.Create(ctx, volume))
+		launcher := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "virt-launcher-enrolled-abc12", Namespace: vm.Namespace},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "compute", Image: "example.com/fixture"}}},
+		}
+		must(t, api.Create(ctx, launcher))
+		installPolicies(t, ctx, api, os.Getenv("OK_VM_TEST_BYOH_POLICY"))
+
+		checkDenial := func(err error) {
+			t.Helper()
+			if !apierrors.IsInvalid(err) && !apierrors.IsForbidden(err) {
+				t.Fatalf("enrollment protection should deny the operation, got %v", err)
+			}
+		}
+		// Wait for the asynchronously installed admission binding, using dry-run.
+		for deadline := time.Now().Add(10 * time.Second); ; {
+			err := api.Delete(ctx, native, client.DryRunAll)
+			if err != nil || time.Now().After(deadline) {
+				checkDenial(err)
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+
+		vm.Spec.PowerState = vmv1.Stopped
+		checkDenial(api.Update(ctx, vm, client.DryRunAll))
+		native.Spec.RunStrategy = ptr.To(virt.RunStrategyHalted)
+		checkDenial(api.Update(ctx, native, client.DryRunAll))
+		native.Status.StateChangeRequests = []virt.VirtualMachineStateChangeRequest{{Action: virt.StopRequest}}
+		checkDenial(api.Status().Update(ctx, native, client.DryRunAll))
+		checkDenial(api.Delete(ctx, instance, client.DryRunAll))
+		checkDenial(api.Delete(ctx, volume, client.DryRunAll))
+		checkDenial(api.Delete(ctx, launcher, client.DryRunAll))
+		launcher.Spec.Containers[0].Image = "example.com/replacement"
+		checkDenial(api.Update(ctx, launcher, client.DryRunAll))
+		replacement := makeVM(sampleVM("enrolled-missing"), "amd64", "")
+		checkDenial(api.Create(ctx, replacement, client.DryRunAll))
+		checkDenial(api.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: vm.Namespace}}, client.DryRunAll))
+
+		unprotected := makeVM(sampleVM("enrolled-sibling"), "amd64", "")
+		must(t, api.Create(ctx, unprotected, client.DryRunAll))
+		peer := launcher.DeepCopy()
+		peer.ObjectMeta = metav1.ObjectMeta{Name: "virt-launcher-enrolled-sibling-def34", Namespace: vm.Namespace}
+		must(t, api.Create(ctx, peer, client.DryRunAll))
+		otherNamespace := "byoh-other"
+		must(t, api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherNamespace}}))
+		replacement.Namespace = otherNamespace
+		must(t, api.Create(ctx, replacement, client.DryRunAll))
+		replacement.Namespace = vm.Namespace
+
+		protectedPolicies := os.Getenv("OK_VM_TEST_BYOH_POLICY")
+		releasedPolicies := os.Getenv("OK_VM_TEST_BYOH_RELEASE")
+		applyRevision := func(filename, suffix string) {
+			t.Helper()
+			for _, policy := range readPolicies(t, filename) {
+				if policy.GetKind() != "ValidatingAdmissionPolicy" || !strings.HasSuffix(policy.GetName(), suffix) {
+					continue
+				}
+				current := &unstructured.Unstructured{}
+				current.SetGroupVersionKind(policy.GroupVersionKind())
+				must(t, api.Get(ctx, client.ObjectKeyFromObject(policy), current))
+				policy.SetResourceVersion(current.GetResourceVersion())
+				must(t, api.Update(ctx, policy))
+			}
+		}
+		waitAdmission := func(allowed bool, probe func() error) {
+			t.Helper()
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				err := probe()
+				if allowed && err == nil {
+					return
+				}
+				if !allowed && err != nil && strings.Contains(err.Error(), "enrolled BYOH VM") {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("admission allowed=%t did not converge: %v", allowed, err)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		deleteLauncher := func() error { return api.Delete(ctx, launcher, client.DryRunAll) }
+		stopNative := func() error { return api.Update(ctx, native, client.DryRunAll) }
+
+		// Interrupt the fixture revision after updating just the launcher policy.
+		applyRevision(releasedPolicies, "-launcher")
+		waitAdmission(true, deleteLauncher)
+		waitAdmission(false, stopNative)
+		applyRevision(protectedPolicies, "")
+		waitAdmission(false, deleteLauncher)
+
+		// The administrator releases a single host. The held name and namespace remain protected.
+		applyRevision(releasedPolicies, "")
+		waitAdmission(true, stopNative)
+		waitAdmission(true, deleteLauncher)
+		waitAdmission(true, func() error { return api.Delete(ctx, instance, client.DryRunAll) })
+		waitAdmission(true, func() error { return api.Delete(ctx, volume, client.DryRunAll) })
+		err := api.Delete(ctx, vm, client.DryRunAll)
+		if err == nil || !strings.Contains(err.Error(), "disable deletionProtection") {
+			t.Fatalf("the ordinary OK-VM deletion guard should still apply: %v", err)
+		}
+		checkDenial(api.Create(ctx, replacement, client.DryRunAll))
+		checkDenial(api.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: vm.Namespace}}, client.DryRunAll))
+
+		originalUID := native.UID
+		must(t, api.Update(ctx, native))
+		native.Spec.RunStrategy = ptr.To(virt.RunStrategyAlways)
+		must(t, api.Update(ctx, native))
+		if native.UID != originalUID {
+			t.Fatalf("maintenance replaced the native VM: %s", native.UID)
+		}
+		applyRevision(protectedPolicies, "")
+		native.Spec.RunStrategy = ptr.To(virt.RunStrategyHalted)
+		waitAdmission(false, stopNative)
+		waitAdmission(false, deleteLauncher)
+	})
 }
 
 func must(t *testing.T, err error) {
@@ -322,23 +453,7 @@ func wantMissing(t *testing.T, err error) {
 
 func installPolicy(t *testing.T, ctx context.Context, api client.Client) {
 	t.Helper()
-	content, err := os.ReadFile(os.Getenv("OK_VM_TEST_POLICY"))
-	must(t, err)
-	decoder := yamlutil.NewYAMLOrJSONDecoder(bytes.NewReader(content), 4096)
-	for {
-		var data json.RawMessage
-		err := decoder.Decode(&data)
-		if err == io.EOF {
-			break
-		}
-		must(t, err)
-		if len(data) == 0 {
-			continue
-		}
-		object := &unstructured.Unstructured{}
-		must(t, object.UnmarshalJSON(data))
-		must(t, api.Create(ctx, object))
-	}
+	installPolicies(t, ctx, api, os.Getenv("OK_VM_TEST_POLICY"))
 	// The API server installs the admission binding asynchronously.
 	probe := sampleVM("admission-probe")
 	must(t, api.Create(ctx, probe))
@@ -351,6 +466,36 @@ func installPolicy(t *testing.T, ctx context.Context, api client.Client) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("the rendered delete policy did not become active")
+}
+
+func installPolicies(t *testing.T, ctx context.Context, api client.Client, filename string) {
+	t.Helper()
+	for _, policy := range readPolicies(t, filename) {
+		must(t, api.Create(ctx, policy))
+	}
+}
+
+func readPolicies(t *testing.T, filename string) []*unstructured.Unstructured {
+	t.Helper()
+	content, err := os.ReadFile(filename)
+	must(t, err)
+	decoder := yamlutil.NewYAMLOrJSONDecoder(bytes.NewReader(content), 4096)
+	var policies []*unstructured.Unstructured
+	for {
+		var data json.RawMessage
+		err := decoder.Decode(&data)
+		if err == io.EOF {
+			break
+		}
+		must(t, err)
+		if len(data) == 0 {
+			continue
+		}
+		object := &unstructured.Unstructured{}
+		must(t, object.UnmarshalJSON(data))
+		policies = append(policies, object)
+	}
+	return policies
 }
 
 func assertStorageReason(t *testing.T, vm *vmv1.OpenKubesVM, want string) {

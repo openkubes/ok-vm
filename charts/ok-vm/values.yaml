@@ -5,6 +5,10 @@ image:
   pullPolicy: IfNotPresent
 managedNamespaces: []
 gpuQualificationNamespace: ""
+byohProtection:
+  namespace: ""
+  names: []
+  kubevirtNamespace: kubevirt
 resources:
   requests:
     cpu: 50m
