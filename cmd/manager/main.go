@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	virt "kubevirt.io/api/core/v1"
@@ -37,7 +38,7 @@ func run() error {
 		namespaces[namespace] = cache.Config{}
 	}
 	scheme := runtime.NewScheme()
-	for _, register := range []func(*runtime.Scheme) error{corev1.AddToScheme, vmv1.AddToScheme, virt.AddToScheme, cdi.AddToScheme} {
+	for _, register := range []func(*runtime.Scheme) error{corev1.AddToScheme, storagev1.AddToScheme, vmv1.AddToScheme, virt.AddToScheme, cdi.AddToScheme} {
 		if err := register(scheme); err != nil {
 			return err
 		}

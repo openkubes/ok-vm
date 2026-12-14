@@ -70,18 +70,14 @@ func rootVolumeName(vm *vmv1.OpenKubesVM) string {
 	return vm.Name + "-root"
 }
 
-func makeVolume(vm *vmv1.OpenKubesVM, url string) *cdi.DataVolume {
+func makeVolume(vm *vmv1.OpenKubesVM, url string, resolved resolvedStorage) *cdi.DataVolume {
 	storage := &cdi.StorageSpec{
-		StorageClassName: &vm.Spec.Storage.StorageClass,
+		StorageClassName: ptr.To(string(resolved.class)),
+		AccessModes:      []corev1.PersistentVolumeAccessMode{resolved.access},
+		VolumeMode:       &resolved.mode,
 		Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{
 			corev1.ResourceStorage: *resource.NewQuantity(int64(vm.Spec.Storage.SizeGiB)<<30, resource.BinarySI),
 		}},
-	}
-	if vm.Spec.Storage.AccessMode != "" {
-		storage.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.PersistentVolumeAccessMode(vm.Spec.Storage.AccessMode)}
-	}
-	if vm.Spec.Storage.VolumeMode != "" {
-		storage.VolumeMode = ptr.To(corev1.PersistentVolumeMode(vm.Spec.Storage.VolumeMode))
 	}
 	return &cdi.DataVolume{
 		ObjectMeta: metav1.ObjectMeta{

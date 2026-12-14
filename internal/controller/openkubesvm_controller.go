@@ -90,9 +90,6 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 	}
 	nativeUID := vm.Status.VirtualMachineUID
 	switch {
-	case native == nil && nativeUID != "":
-		setBlocked(vm, "VirtualMachineMissing", "The recorded VirtualMachine disappeared. Operator recovery is required.")
-		return false, nil
 	case native != nil && (!ownedBy(native, vm, vmv1.GroupVersion.String(), "OpenKubesVM") ||
 		(nativeUID != "" && nativeUID != string(native.UID))):
 		setBlocked(vm, "VirtualMachineConflict", "The VirtualMachine at this name has a different identity.")
@@ -101,6 +98,21 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 		setBlocked(vm, "VirtualMachineDrift", "The VirtualMachine is terminating or its root volume reference changed.")
 		return false, nil
 	}
+
+	instance, err := read(ctx, r.Reader, client.ObjectKeyFromObject(vm), &virt.VirtualMachineInstance{})
+	if err != nil {
+		return false, err
+	}
+	if instance != nil && (native == nil || !ownedBy(instance, native, virt.GroupVersion.String(), "VirtualMachine")) {
+		setBlocked(vm, "InstanceConflict", "The VM name is occupied by a VirtualMachineInstance with a different owner.")
+		return false, nil
+	}
+	if native == nil && nativeUID != "" {
+		setBlocked(vm, "VirtualMachineMissing", "The recorded VirtualMachine disappeared. Operator recovery is required.")
+		observePower(vm, native, instance)
+		return false, nil
+	}
+	observePower(vm, native, instance)
 
 	// Stopping an existing VM stays available even if CDI or its storage is unhealthy.
 	if native != nil && vm.Spec.PowerState != vmv1.Running && !matchesStrategy(native, virt.RunStrategyHalted) {
@@ -124,8 +136,16 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 		setStorageBlocked(vm, "RootClaimConflict", "A pre-existing claim occupies the root disk name.")
 		return false, nil
 	case volume == nil:
+		storage, err := r.resolveStorage(ctx, vm.Spec.Storage, "")
+		if err != nil {
+			return false, err
+		}
+		if storage.reason != "" {
+			setStorageBlocked(vm, storage.reason, storage.message)
+			return false, nil
+		}
 		setStorageBlocked(vm, "ImportPending", "Creating the root DataVolume.")
-		return true, r.Create(ctx, makeVolume(vm, url))
+		return true, r.Create(ctx, makeVolume(vm, url, storage))
 	case volume.Annotations[retainedFor] != string(vm.UID) || len(volume.OwnerReferences) != 0 ||
 		(vm.Status.RootVolumeUID != "" && vm.Status.RootVolumeUID != string(volume.UID)):
 		setStorageBlocked(vm, "RootVolumeConflict", "The DataVolume at the root disk name has a different identity.")
@@ -151,6 +171,16 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 		return true, nil
 	}
 
+	if native == nil || !matchesStrategy(native, desiredStrategy(vm)) {
+		reason, message, err := r.validateVolumeStorage(ctx, vm.Spec.Storage, volume)
+		if err != nil {
+			return false, err
+		}
+		if reason != "" {
+			setStorageBlocked(vm, reason, message)
+			return false, nil
+		}
+	}
 	switch {
 	case native == nil:
 		// A VM can be the first consumer for storage with WaitForFirstConsumer binding.
@@ -165,24 +195,20 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 	case !matchesStrategy(native, desiredStrategy(vm)):
 		return true, r.setStrategy(ctx, native, desiredStrategy(vm))
 	}
-	return false, r.observe(ctx, vm, native, volume, pvc)
+	observeReadiness(vm, native, instance, volume, pvc)
+	return false, nil
 }
 
-func (r *Reconciler) observe(ctx context.Context, vm *vmv1.OpenKubesVM, native *virt.VirtualMachine, volume *cdi.DataVolume, pvc *corev1.PersistentVolumeClaim) error {
-	instance, err := read(ctx, r.Reader, client.ObjectKeyFromObject(vm), &virt.VirtualMachineInstance{})
-	if err != nil {
-		return err
-	}
-	vm.Status.IPAddresses = nil
-	if instance != nil && !ownedBy(instance, native, virt.GroupVersion.String(), "VirtualMachine") {
-		setBlocked(vm, "InstanceConflict", "The running instance belongs to a different VirtualMachine.")
-		return nil
-	}
-	if instance == nil && matchesStrategy(native, virt.RunStrategyHalted) {
+func observePower(vm *vmv1.OpenKubesVM, native *virt.VirtualMachine, instance *virt.VirtualMachineInstance) {
+	if vm.Spec.PowerState == vmv1.Stopped && instance == nil && (native == nil || matchesStrategy(native, virt.RunStrategyHalted)) {
 		setCondition(vm, conditionStopped, metav1.ConditionTrue, "VirtualMachineHalted", "KubeVirt reports no running instance.")
-	} else {
-		setCondition(vm, conditionStopped, metav1.ConditionFalse, "VirtualMachineActive", "The VirtualMachine is running or changing power state.")
+		return
 	}
+	setCondition(vm, conditionStopped, metav1.ConditionFalse, "VirtualMachineActive", "The VirtualMachine is running or changing power state.")
+}
+
+func observeReadiness(vm *vmv1.OpenKubesVM, native *virt.VirtualMachine, instance *virt.VirtualMachineInstance, volume *cdi.DataVolume, pvc *corev1.PersistentVolumeClaim) {
+	vm.Status.IPAddresses = nil
 	if volume.Status.Phase != cdi.Succeeded || pvc == nil || pvc.Status.Phase != corev1.ClaimBound {
 		reason, message := "ImportPending", "Waiting for CDI to import the image and bind the root claim."
 		if volume.Status.Phase == cdi.Failed {
@@ -190,7 +216,7 @@ func (r *Reconciler) observe(ctx context.Context, vm *vmv1.OpenKubesVM, native *
 		}
 		setCondition(vm, conditionStorage, metav1.ConditionFalse, reason, message)
 		setCondition(vm, conditionReady, metav1.ConditionFalse, reason, message)
-		return nil
+		return
 	}
 	setCondition(vm, conditionStorage, metav1.ConditionTrue, "ImageImported", "CDI imported the image into the bound root claim.")
 	switch {
@@ -203,7 +229,6 @@ func (r *Reconciler) observe(ctx context.Context, vm *vmv1.OpenKubesVM, native *
 	default:
 		setCondition(vm, conditionReady, metav1.ConditionFalse, "WaitingForVirtualMachine", "Waiting for KubeVirt to report readiness.")
 	}
-	return nil
 }
 
 func (r *Reconciler) reconcileDeletion(ctx context.Context, vm *vmv1.OpenKubesVM) (ctrl.Result, error) {
@@ -223,10 +248,10 @@ func (r *Reconciler) reconcileDeletion(ctx context.Context, vm *vmv1.OpenKubesVM
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if native != nil {
+	if native != nil && (vm.Status.VirtualMachineUID != "" || ownedBy(native, vm, vmv1.GroupVersion.String(), "OpenKubesVM")) {
 		if !ownedBy(native, vm, vmv1.GroupVersion.String(), "OpenKubesVM") ||
-			vm.Status.VirtualMachineUID != string(native.UID) {
-			return wait, fmt.Errorf("refusing to delete VirtualMachine with an unexpected identity")
+			(vm.Status.VirtualMachineUID != "" && vm.Status.VirtualMachineUID != string(native.UID)) {
+			return wait, fmt.Errorf("refusing to delete a VirtualMachine with an unexpected identity")
 		}
 		if !matchesStrategy(native, virt.RunStrategyHalted) {
 			return wait, nil
@@ -274,7 +299,8 @@ func setBlocked(vm *vmv1.OpenKubesVM, reason, message string) {
 }
 
 func setStorageBlocked(vm *vmv1.OpenKubesVM, reason, message string) {
-	setBlocked(vm, reason, message)
+	vm.Status.IPAddresses = nil
+	setCondition(vm, conditionReady, metav1.ConditionFalse, reason, message)
 	setCondition(vm, conditionStorage, metav1.ConditionFalse, reason, message)
 }
 

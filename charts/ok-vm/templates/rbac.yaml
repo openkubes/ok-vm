@@ -10,6 +10,9 @@ metadata:
   name: {{ include "ok-vm.name" . }}-leader
   namespace: {{ .Release.Namespace }}
 rules:
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["create"]
@@ -74,3 +77,30 @@ subjects:
     name: {{ $controller }}
     namespace: {{ $.Release.Namespace }}
 {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-storage
+rules:
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    resourceNames: ["ok-storage-block", "ok-storage-shared", "ok-storage-local"]
+    verbs: ["get"]
+  - apiGroups: ["cdi.kubevirt.io"]
+    resources: ["storageprofiles"]
+    resourceNames: ["ok-storage-block", "ok-storage-shared", "ok-storage-local"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-storage
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-storage
+subjects:
+  - kind: ServiceAccount
+    name: {{ $controller }}
+    namespace: {{ .Release.Namespace }}

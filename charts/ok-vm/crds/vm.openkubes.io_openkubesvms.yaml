@@ -121,36 +121,31 @@ spec:
                 type: object
               storage:
                 properties:
-                  accessMode:
-                    description: Omit AccessMode to use the CDI StorageProfile for
-                      the class.
-                    enum:
-                    - ReadWriteOnce
-                    - ReadWriteMany
-                    - ReadWriteOncePod
-                    type: string
                   sizeGiB:
                     format: int32
                     maximum: 65536
                     minimum: 8
                     type: integer
                   storageClass:
-                    description: StorageClass explicitly selects an existing class
-                      in the infrastructure cluster.
-                    maxLength: 253
-                    minLength: 1
-                    pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                    default: ok-storage-block
+                    description: |-
+                      StorageClass selects the stable ok-storage contract. Local storage is
+                      node-local, non-replicated and suitable only for reproducible data.
+                    enum:
+                    - ok-storage-block
+                    - ok-storage-shared
+                    - ok-storage-local
                     type: string
                   volumeMode:
-                    description: Omit VolumeMode to use the CDI StorageProfile for
-                      the class.
+                    description: |-
+                      Omit VolumeMode to select a mode the CDI StorageProfile advertises
+                      for this class and contract access mode.
                     enum:
                     - Filesystem
                     - Block
                     type: string
                 required:
                 - sizeGiB
-                - storageClass
                 type: object
                 x-kubernetes-validations:
                 - message: root storage is immutable

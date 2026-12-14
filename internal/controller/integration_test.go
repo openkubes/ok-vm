@@ -13,6 +13,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -51,13 +52,31 @@ func TestAPIAndReconciliation(t *testing.T) {
 	defer cancel()
 
 	scheme := runtime.NewScheme()
-	for _, register := range []func(*runtime.Scheme) error{corev1.AddToScheme, vmv1.AddToScheme, virt.AddToScheme, cdi.AddToScheme} {
+	for _, register := range []func(*runtime.Scheme) error{corev1.AddToScheme, storagev1.AddToScheme, vmv1.AddToScheme, virt.AddToScheme, cdi.AddToScheme} {
 		must(t, register(scheme))
 	}
 	api, err := client.New(config, client.Options{Scheme: scheme})
 	must(t, err)
 	must(t, api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ok-vm-test"}}))
 	installPolicy(t, ctx, api)
+	createStorage := func(t *testing.T, name vmv1.StorageClass, access corev1.PersistentVolumeAccessMode, expansion bool) {
+		t.Helper()
+		class := &storagev1.StorageClass{
+			ObjectMeta:           metav1.ObjectMeta{Name: string(name)},
+			Provisioner:          "storage.test.example/example",
+			AllowVolumeExpansion: ptr.To(expansion),
+			ReclaimPolicy:        ptr.To(corev1.PersistentVolumeReclaimRetain),
+		}
+		must(t, api.Create(ctx, class))
+		profile := &cdi.StorageProfile{ObjectMeta: metav1.ObjectMeta{Name: class.Name}}
+		must(t, api.Create(ctx, profile))
+		profile.Status = cdi.StorageProfileStatus{
+			StorageClass: &class.Name, Provisioner: &class.Provisioner,
+			ClaimPropertySets: []cdi.ClaimPropertySet{{AccessModes: []corev1.PersistentVolumeAccessMode{access}}},
+		}
+		must(t, api.Status().Update(ctx, profile))
+	}
+	createStorage(t, vmv1.StorageBlock, corev1.ReadWriteOnce, true)
 	r := &Reconciler{Client: api, Reader: api}
 	reconcile := func(t *testing.T, vm *vmv1.OpenKubesVM) {
 		t.Helper()
@@ -71,7 +90,8 @@ func TestAPIAndReconciliation(t *testing.T) {
 	t.Run("protected lifecycle and retained disk", func(t *testing.T) {
 		vm := sampleVM("demo")
 		must(t, api.Create(ctx, vm))
-		if vm.Spec.PowerState != vmv1.Stopped || !ptr.Deref(vm.Spec.DeletionProtection, false) {
+		if vm.Spec.PowerState != vmv1.Stopped || !ptr.Deref(vm.Spec.DeletionProtection, false) ||
+			vm.Spec.Storage.StorageClass != vmv1.StorageBlock {
 			t.Fatalf("unexpected API defaults: %+v", vm.Spec)
 		}
 		edited := vm.DeepCopy()
@@ -89,7 +109,9 @@ func TestAPIAndReconciliation(t *testing.T) {
 		must(t, api.Get(ctx, volumeKey, volume))
 		if vm.Status.RootVolumeUID != string(volume.UID) || vm.Status.VirtualMachineUID != string(native.UID) ||
 			!matchesStrategy(native, virt.RunStrategyHalted) || len(volume.OwnerReferences) != 0 ||
-			!meta.IsStatusConditionTrue(vm.Status.Conditions, conditionStopped) {
+			!meta.IsStatusConditionTrue(vm.Status.Conditions, conditionStopped) ||
+			volume.Spec.Storage == nil || ptr.Deref(volume.Spec.Storage.StorageClassName, "") != string(vmv1.StorageBlock) ||
+			len(volume.Spec.Storage.AccessModes) != 1 || volume.Spec.Storage.AccessModes[0] != corev1.ReadWriteOnce {
 			t.Fatalf("unexpected initial VM and disk state: %+v", vm.Status)
 		}
 		if err := api.Delete(ctx, vm); !apierrors.IsInvalid(err) && !apierrors.IsForbidden(err) {
@@ -150,6 +172,49 @@ func TestAPIAndReconciliation(t *testing.T) {
 		must(t, api.Get(ctx, volumeKey, claim))
 		if string(volume.UID) != vm.Status.RootVolumeUID || string(claim.UID) != vm.Status.RootPVCUID {
 			t.Fatal("managed VM deletion did not retain the original disk")
+		}
+	})
+
+	t.Run("requires compatible contract capabilities and never falls back to local", func(t *testing.T) {
+		vm := sampleVM("shared")
+		vm.Spec.Storage.StorageClass = vmv1.StorageShared
+		must(t, api.Create(ctx, vm))
+		key := client.ObjectKey{Namespace: vm.Namespace, Name: rootVolumeName(vm)}
+		reconcile(t, vm)
+		assertStorageReason(t, vm, "StorageClassUnavailable")
+		wantMissing(t, api.Get(ctx, key, &cdi.DataVolume{}))
+
+		createStorage(t, vmv1.StorageShared, corev1.ReadWriteOnce, true)
+		reconcile(t, vm)
+		assertStorageReason(t, vm, "StorageProfileIncompatible")
+		wantMissing(t, api.Get(ctx, key, &cdi.DataVolume{}))
+
+		profile := &cdi.StorageProfile{}
+		must(t, api.Get(ctx, client.ObjectKey{Name: string(vmv1.StorageShared)}, profile))
+		profile.Status.ClaimPropertySets[0].AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}
+		must(t, api.Status().Update(ctx, profile))
+		reconcile(t, vm)
+		volume := &cdi.DataVolume{}
+		must(t, api.Get(ctx, key, volume))
+		if ptr.Deref(volume.Spec.Storage.StorageClassName, "") != string(vmv1.StorageShared) ||
+			len(volume.Spec.Storage.AccessModes) != 1 || volume.Spec.Storage.AccessModes[0] != corev1.ReadWriteMany {
+			t.Fatalf("shared class did not request RWX: %+v", volume.Spec.Storage)
+		}
+
+		createStorage(t, vmv1.StorageLocal, corev1.ReadWriteOnce, false)
+		local := sampleVM("local")
+		local.Spec.Storage.StorageClass = vmv1.StorageLocal
+		must(t, api.Create(ctx, local))
+		reconcile(t, local)
+		dv := &cdi.DataVolume{}
+		must(t, api.Get(ctx, client.ObjectKey{Namespace: local.Namespace, Name: rootVolumeName(local)}, dv))
+		if ptr.Deref(dv.Spec.Storage.StorageClassName, "") != string(vmv1.StorageLocal) {
+			t.Fatal("explicit local class did not reach CDI")
+		}
+		experimental := sampleVM("unsupported")
+		experimental.Spec.Storage.StorageClass = "ok-storage-local-quota"
+		if err := api.Create(ctx, experimental); !apierrors.IsInvalid(err) {
+			t.Fatalf("experimental class should be rejected by the schema, got %v", err)
 		}
 	})
 
@@ -231,4 +296,12 @@ func installPolicy(t *testing.T, ctx context.Context, api client.Client) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("the rendered delete policy did not become active")
+}
+
+func assertStorageReason(t *testing.T, vm *vmv1.OpenKubesVM, want string) {
+	t.Helper()
+	condition := meta.FindStatusCondition(vm.Status.Conditions, conditionStorage)
+	if condition == nil || condition.Reason != want {
+		t.Fatalf("wanted storage reason %s, got %+v", want, condition)
+	}
 }

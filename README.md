@@ -4,7 +4,7 @@ OK-VM reconciles namespaced `OpenKubesVM` resources into KubeVirt virtual machin
 
 ## Installation
 
-Use an infrastructure cluster with Kubernetes 1.30 or later, KubeVirt, CDI, and a working StorageClass. Select the corresponding KubeVirt/CDI combination for the cluster version. The operator observes only the namespaces named in the chart. Create them before installing.
+Use an infrastructure cluster with Kubernetes 1.30 or later, KubeVirt, CDI, and a working [ok-storage](https://github.com/openkubes/ok-storage) class. Select the corresponding KubeVirt/CDI combination for the cluster version. The operator observes only the namespaces named in the chart. Create them before installing.
 
 ```bash
 kubectl --context "$INFRA_CONTEXT" create namespace vm-lab
@@ -17,10 +17,18 @@ The OCI command requires a published release. To use a development image from an
 
 ## Ubuntu VM
 
-Set `STORAGE_CLASS` to an existing class appropriate for the lab and provide a public SSH key file. The optional fourth argument selects `amd64` or `arm64`. See [the example manifest](examples/ubuntu-2404.yaml).
+Provide a public SSH key file. The optional third argument selects `amd64` or `arm64`. The fourth argument selects a stable StorageClass from [ADR-Platform-009](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-009-storage-contract.md).
+
+| StorageClass | VM use |
+| --- | --- |
+| `ok-storage-block` | Default persistent disk, ReadWriteOnce. |
+| `ok-storage-shared` | Persistent shared disk, ReadWriteMany. It satisfies the storage prerequisite for live migration. |
+| `ok-storage-local` | Explicit opt-in for reproducible data. This node-local disk has no replica or node-failure recovery guarantee. |
+
+The controller checks the selected StorageClass and the CDI StorageProfile for compatible access and volume modes. The persistent classes must also advertise expansion and a Retain reclaim policy. Volume replication and snapshot/restore qualification belong to the ok-storage deployment. An unavailable or incompatible class prevents provisioning or power-on and is reported in `StorageReady`. See [the example manifest](examples/ubuntu-2404.yaml).
 
 ```bash
-./examples/render-ubuntu.sh ubuntu-demo "$STORAGE_CLASS" "$HOME/.ssh/id_ed25519.pub" |
+./examples/render-ubuntu.sh ubuntu-demo "$HOME/.ssh/id_ed25519.pub" |
   kubectl --context "$INFRA_CONTEXT" -n vm-lab apply -f -
 kubectl --context "$INFRA_CONTEXT" -n vm-lab patch okvm ubuntu-demo --type=merge \
   -p '{"spec":{"powerState":"Running"}}'

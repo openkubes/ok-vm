@@ -8,7 +8,7 @@ spec:
     vcpu: 2
     memoryMiB: 2048
   storage:
-    storageClass: SET_EXISTING_STORAGE_CLASS
+    # storageClass defaults to ok-storage-block.
     sizeGiB: 20
   network:
     profile: Pod

@@ -27,20 +27,26 @@ type Compute struct {
 	MemoryMiB int32 `json:"memoryMiB"`
 }
 
+// +kubebuilder:validation:Enum=ok-storage-block;ok-storage-shared;ok-storage-local
+type StorageClass string
+
+const (
+	StorageBlock  StorageClass = "ok-storage-block"
+	StorageShared StorageClass = "ok-storage-shared"
+	StorageLocal  StorageClass = "ok-storage-local"
+)
+
 type Storage struct {
-	// StorageClass explicitly selects an existing class in the infrastructure cluster.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`
-	StorageClass string `json:"storageClass"`
+	// StorageClass selects the stable ok-storage contract. Local storage is
+	// node-local, non-replicated and suitable only for reproducible data.
+	// +optional
+	// +kubebuilder:default=ok-storage-block
+	StorageClass StorageClass `json:"storageClass,omitempty"`
 	// +kubebuilder:validation:Minimum=8
 	// +kubebuilder:validation:Maximum=65536
 	SizeGiB int32 `json:"sizeGiB"`
-	// Omit AccessMode to use the CDI StorageProfile for the class.
-	// +optional
-	// +kubebuilder:validation:Enum=ReadWriteOnce;ReadWriteMany;ReadWriteOncePod
-	AccessMode string `json:"accessMode,omitempty"`
-	// Omit VolumeMode to use the CDI StorageProfile for the class.
+	// Omit VolumeMode to select a mode the CDI StorageProfile advertises
+	// for this class and contract access mode.
 	// +optional
 	// +kubebuilder:validation:Enum=Filesystem;Block
 	VolumeMode string `json:"volumeMode,omitempty"`

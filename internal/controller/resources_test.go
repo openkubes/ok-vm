@@ -7,8 +7,11 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	virt "kubevirt.io/api/core/v1"
+	cdi "kubevirt.io/containerized-data-importer-api/pkg/apis/core/v1beta1"
 
 	vmv1 "github.com/openkubes/ok-vm/api/v1alpha1"
 )
@@ -19,7 +22,7 @@ func sampleVM(name string) *vmv1.OpenKubesVM {
 		Spec: vmv1.OpenKubesVMSpec{
 			Compute: vmv1.Compute{VCPU: 2, MemoryMiB: 2048},
 			Image:   vmv1.Ubuntu2404AMD64,
-			Storage: vmv1.Storage{StorageClass: "test-storage", SizeGiB: 20},
+			Storage: vmv1.Storage{SizeGiB: 20},
 		},
 	}
 }
@@ -84,5 +87,21 @@ func TestInstanceIPs(t *testing.T) {
 	}}
 	if got := strings.Join(instanceIPs(instance), ","); got != "192.0.2.1,2001:db8::1" {
 		t.Errorf("unexpected IPs %s", got)
+	}
+}
+
+func TestStorageProfileSelectsModeFromMatchingAccessSet(t *testing.T) {
+	sets := []cdi.ClaimPropertySet{
+		{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}, VolumeMode: ptr.To(corev1.PersistentVolumeBlock)},
+		{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}},
+	}
+	if mode, ok := selectVolumeMode(sets, corev1.ReadWriteOnce, ""); !ok || mode != corev1.PersistentVolumeBlock {
+		t.Fatalf("RWO detected an unrelated or missing mode: %s", mode)
+	}
+	if mode, ok := selectVolumeMode(sets, corev1.ReadWriteMany, ""); !ok || mode != corev1.PersistentVolumeFilesystem {
+		t.Fatalf("missing mode did not default to Filesystem: %s", mode)
+	}
+	if _, ok := selectVolumeMode(sets, corev1.ReadWriteMany, corev1.PersistentVolumeBlock); ok {
+		t.Fatal("combined access and volume modes from different capability sets")
 	}
 }
