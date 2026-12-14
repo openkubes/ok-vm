@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -366,6 +367,73 @@ func TestAPIAndReconciliation(t *testing.T) {
 		must(t, api.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherNamespace}}))
 		replacement.Namespace = otherNamespace
 		must(t, api.Create(ctx, replacement, client.DryRunAll))
+		replacement.Namespace = vm.Namespace
+
+		protectedPolicies := os.Getenv("OK_VM_TEST_BYOH_POLICY")
+		releasedPolicies := os.Getenv("OK_VM_TEST_BYOH_RELEASE")
+		applyRevision := func(filename, suffix string) {
+			t.Helper()
+			for _, policy := range readPolicies(t, filename) {
+				if policy.GetKind() != "ValidatingAdmissionPolicy" || !strings.HasSuffix(policy.GetName(), suffix) {
+					continue
+				}
+				current := &unstructured.Unstructured{}
+				current.SetGroupVersionKind(policy.GroupVersionKind())
+				must(t, api.Get(ctx, client.ObjectKeyFromObject(policy), current))
+				policy.SetResourceVersion(current.GetResourceVersion())
+				must(t, api.Update(ctx, policy))
+			}
+		}
+		waitAdmission := func(allowed bool, probe func() error) {
+			t.Helper()
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				err := probe()
+				if allowed && err == nil {
+					return
+				}
+				if !allowed && err != nil && strings.Contains(err.Error(), "enrolled BYOH VM") {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("admission allowed=%t did not converge: %v", allowed, err)
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		deleteLauncher := func() error { return api.Delete(ctx, launcher, client.DryRunAll) }
+		stopNative := func() error { return api.Update(ctx, native, client.DryRunAll) }
+
+		// Interrupt the fixture revision after updating just the launcher policy.
+		applyRevision(releasedPolicies, "-launcher")
+		waitAdmission(true, deleteLauncher)
+		waitAdmission(false, stopNative)
+		applyRevision(protectedPolicies, "")
+		waitAdmission(false, deleteLauncher)
+
+		// The administrator releases a single host. The held name and namespace remain protected.
+		applyRevision(releasedPolicies, "")
+		waitAdmission(true, stopNative)
+		waitAdmission(true, deleteLauncher)
+		waitAdmission(true, func() error { return api.Delete(ctx, instance, client.DryRunAll) })
+		waitAdmission(true, func() error { return api.Delete(ctx, volume, client.DryRunAll) })
+		err := api.Delete(ctx, vm, client.DryRunAll)
+		if err == nil || !strings.Contains(err.Error(), "disable deletionProtection") {
+			t.Fatalf("the ordinary OK-VM deletion guard should still apply: %v", err)
+		}
+		checkDenial(api.Create(ctx, replacement, client.DryRunAll))
+		checkDenial(api.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: vm.Namespace}}, client.DryRunAll))
+
+		originalUID := native.UID
+		must(t, api.Update(ctx, native))
+		native.Spec.RunStrategy = ptr.To(virt.RunStrategyAlways)
+		must(t, api.Update(ctx, native))
+		if native.UID != originalUID {
+			t.Fatalf("maintenance replaced the native VM: %s", native.UID)
+		}
+		applyRevision(protectedPolicies, "")
+		native.Spec.RunStrategy = ptr.To(virt.RunStrategyHalted)
+		waitAdmission(false, stopNative)
+		waitAdmission(false, deleteLauncher)
 	})
 }
 
@@ -402,9 +470,17 @@ func installPolicy(t *testing.T, ctx context.Context, api client.Client) {
 
 func installPolicies(t *testing.T, ctx context.Context, api client.Client, filename string) {
 	t.Helper()
+	for _, policy := range readPolicies(t, filename) {
+		must(t, api.Create(ctx, policy))
+	}
+}
+
+func readPolicies(t *testing.T, filename string) []*unstructured.Unstructured {
+	t.Helper()
 	content, err := os.ReadFile(filename)
 	must(t, err)
 	decoder := yamlutil.NewYAMLOrJSONDecoder(bytes.NewReader(content), 4096)
+	var policies []*unstructured.Unstructured
 	for {
 		var data json.RawMessage
 		err := decoder.Decode(&data)
@@ -417,8 +493,9 @@ func installPolicies(t *testing.T, ctx context.Context, api client.Client, filen
 		}
 		object := &unstructured.Unstructured{}
 		must(t, object.UnmarshalJSON(data))
-		must(t, api.Create(ctx, object))
+		policies = append(policies, object)
 	}
+	return policies
 }
 
 func assertStorageReason(t *testing.T, vm *vmv1.OpenKubesVM, want string) {

@@ -52,6 +52,14 @@ Before enrollment, configure the guest network and record the UIDs of each ready
 
 The admission policies hold the VM intent, native VM and VMI, root storage, and launcher in place regardless of controller availability. Automatic replacement is suspended while a guest is allocated. Give the enrollment operator only the permissions needed for enrollment and keep admission configuration under infrastructure administrator control. Verify that BYOH has released the hosts and completed cluster teardown before releasing the protection.
 
+#### Release or recover BYOH protection
+
+1. The infrastructure administrator verifies cluster teardown and the BYOH release of each named host. Record the VM and root-disk UIDs and retain the current Helm values or rendered policy set before making the change.
+2. Remove only the released names from `byohProtection.names` and apply the revised values through the same deployment process. Clear both `byohProtection.namespace` and `byohProtection.names` once the last host is released. Confirm that the full revision has applied before issuing power changes. Use server-side dry-run to verify the released VMs allow the intended operations and the remaining protected VMs still deny them. Ordinary OK-VM deletion protection remains in effect.
+3. If applying a revision is interrupted, restore the complete previous protected revision. Roll back the Helm release, or reapply the retained policy and binding manifests for a rendered installation. Verify native stop, deletion and replacement denial and compare the recorded UIDs before resuming the lifecycle workflow.
+
+For intentional reuse, verify the recorded VM and disk UIDs after maintenance. Wait for the guest to become ready and confirm that KubeVirt has no queued power changes or migration for it. Re-enable protection and repeat the admission checks before enrollment.
+
 ## Development
 
 Run `make generate test build` and `make integration` with Go, Helm and the Kubernetes API test binaries. The integration suite uses a disposable API server to exercise the generated CRD, the installed admission policy, and the reconciler. Guest boot, CDI import and networking require live qualification.
