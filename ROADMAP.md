@@ -13,4 +13,6 @@ The qualification gate for WP2 is a named test environment with an approved isol
 
 For Hetzner, WP2 and WP3 may use the explicitly enabled [OK-136 single-replica development profile](https://github.com/openkubes/ok-cluster/blob/main/docs/adoption/OK-136/ok-iot-runbook.md) in a dedicated namespace. Record the three guests and their Console inventory against that profile. Replicated-storage acceptance remains a separate run on `ok-storage-block`. Prove the WP4 lifecycle protection before enrolling any guest.
 
+WP4 also requires key-only SSH from the operator through stable endpoints, guest access to the management API, management and worker access to the workload Kubernetes API, and bidirectional traffic on stable guest addresses for the selected Kubernetes network. Check existing address allocations before creating qualification Services. Record TLS transport probes separately from checks against the enrolled cluster's API.
+
 The storage interface is defined by [ADR-Platform-009](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-009-storage-contract.md) and implemented by [ok-storage](https://github.com/openkubes/ok-storage). The stable profiles are `ok-storage-block`, `ok-storage-shared` and `ok-storage-local`. The experimental OpenEBS local-quota profile is outside the stable contract.
