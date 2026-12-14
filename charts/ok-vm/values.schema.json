@@ -8,6 +8,11 @@
       "minItems": 1,
       "uniqueItems": true,
       "items": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"}
+    },
+    "gpuQualificationNamespace": {
+      "type": "string",
+      "maxLength": 63,
+      "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"
     }
   }
 }

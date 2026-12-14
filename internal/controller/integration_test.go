@@ -87,6 +87,60 @@ func TestAPIAndReconciliation(t *testing.T) {
 		must(t, api.Get(ctx, client.ObjectKeyFromObject(vm), vm))
 	}
 
+	t.Run("GPU qualification requires explicit namespace and profile", func(t *testing.T) {
+		vm := sampleVM("gpu-development")
+		vm.Spec.SchedulingProfile = vmv1.SchedulingGPUSingleReplica
+		if err := api.Create(ctx, vm); !apierrors.IsInvalid(err) {
+			t.Fatalf("the profile alone must be rejected, got %v", err)
+		}
+		vm.Spec.Storage.StorageClass = vmv1.StorageGPUTest
+		vm.Spec.SchedulingProfile = ""
+		if err := api.Create(ctx, vm); !apierrors.IsInvalid(err) {
+			t.Fatalf("the class alone must be rejected, got %v", err)
+		}
+		vm.Spec.SchedulingProfile = vmv1.SchedulingGPUSingleReplica
+		must(t, api.Create(ctx, vm))
+		key := client.ObjectKey{Namespace: vm.Namespace, Name: "gpu-development-root"}
+		volume := &cdi.DataVolume{}
+
+		r.GPUQualificationNamespace = "some-other-namespace"
+		t.Cleanup(func() { r.GPUQualificationNamespace = "" })
+		reconcile(t, vm)
+		wantMissing(t, api.Get(ctx, key, volume))
+		if condition := meta.FindStatusCondition(vm.Status.Conditions, conditionStorage); condition == nil ||
+			condition.Reason != "QualificationProfileDisabled" {
+			t.Fatalf("expected a disabled profile, got %+v", condition)
+		}
+
+		r.GPUQualificationNamespace = vm.Namespace
+		class := &storagev1.StorageClass{
+			ObjectMeta: metav1.ObjectMeta{Name: string(vmv1.StorageGPUTest), Labels: map[string]string{
+				"openkubes.io/high-availability": "false", "openkubes.io/lifecycle": "demo",
+			}},
+			Provisioner:   "driver.longhorn.io",
+			Parameters:    map[string]string{"numberOfReplicas": "1", "nodeSelector": "openkubes-gpu-demo"},
+			ReclaimPolicy: ptr.To(corev1.PersistentVolumeReclaimDelete),
+		}
+		must(t, api.Create(ctx, class))
+		profile := &cdi.StorageProfile{ObjectMeta: metav1.ObjectMeta{Name: class.Name}}
+		must(t, api.Create(ctx, profile))
+		profile.Status = cdi.StorageProfileStatus{
+			StorageClass: &class.Name, Provisioner: &class.Provisioner,
+			ClaimPropertySets: []cdi.ClaimPropertySet{{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}}},
+		}
+		must(t, api.Status().Update(ctx, profile))
+		reconcile(t, vm)
+		must(t, api.Get(ctx, key, volume))
+		native := &virt.VirtualMachine{}
+		must(t, api.Get(ctx, client.ObjectKeyFromObject(vm), native))
+		if got := native.Spec.Template.Spec.NodeSelector[hostnameLabel]; got != gpuQualificationNode {
+			t.Fatalf("GPU qualification VM selected %q", got)
+		}
+		if got := ptr.Deref(volume.Spec.Storage.StorageClassName, ""); got != string(vmv1.StorageGPUTest) {
+			t.Fatalf("GPU qualification disk selected %q", got)
+		}
+	})
+
 	t.Run("protected lifecycle and retained disk", func(t *testing.T) {
 		vm := sampleVM("demo")
 		must(t, api.Create(ctx, vm))
@@ -109,6 +163,7 @@ func TestAPIAndReconciliation(t *testing.T) {
 		must(t, api.Get(ctx, volumeKey, volume))
 		if vm.Status.RootVolumeUID != string(volume.UID) || vm.Status.VirtualMachineUID != string(native.UID) ||
 			!matchesStrategy(native, virt.RunStrategyHalted) || len(volume.OwnerReferences) != 0 ||
+			len(native.Spec.Template.Spec.NodeSelector) != 0 ||
 			!meta.IsStatusConditionTrue(vm.Status.Conditions, conditionStopped) ||
 			volume.Spec.Storage == nil || ptr.Deref(volume.Spec.Storage.StorageClassName, "") != string(vmv1.StorageBlock) ||
 			len(volume.Spec.Storage.AccessModes) != 1 || volume.Spec.Storage.AccessModes[0] != corev1.ReadWriteOnce {

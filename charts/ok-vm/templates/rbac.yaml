@@ -1,3 +1,10 @@
+{{- $storageClasses := list "ok-storage-block" "ok-storage-shared" "ok-storage-local" }}
+{{- with .Values.gpuQualificationNamespace }}
+  {{- if not (has . $.Values.managedNamespaces) }}
+    {{- fail "gpuQualificationNamespace must be one of the managedNamespaces" }}
+  {{- end }}
+  {{- $storageClasses = append $storageClasses "ok-storage-block-gpu-test" }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -85,11 +92,11 @@ metadata:
 rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
-    resourceNames: ["ok-storage-block", "ok-storage-shared", "ok-storage-local"]
+    resourceNames: {{ $storageClasses | toJson }}
     verbs: ["get"]
   - apiGroups: ["cdi.kubevirt.io"]
     resources: ["storageprofiles"]
-    resourceNames: ["ok-storage-block", "ok-storage-shared", "ok-storage-local"]
+    resourceNames: {{ $storageClasses | toJson }}
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

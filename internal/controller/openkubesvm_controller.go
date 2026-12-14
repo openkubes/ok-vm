@@ -31,6 +31,8 @@ type Reconciler struct {
 	client.Client
 	// Read directly from the API for ownership, UID and deletion decisions.
 	Reader client.Reader
+	// GPUQualificationNamespace enables the non-HA profile in one explicit namespace.
+	GPUQualificationNamespace string
 }
 
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -118,6 +120,16 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 	if native != nil && vm.Spec.PowerState != vmv1.Running && !matchesStrategy(native, virt.RunStrategyHalted) {
 		return true, r.setStrategy(ctx, native, virt.RunStrategyHalted)
 	}
+	if vm.Spec.SchedulingProfile == vmv1.SchedulingGPUSingleReplica {
+		if native != nil && (native.Spec.Template == nil || native.Spec.Template.Spec.NodeSelector[hostnameLabel] != gpuQualificationNode) {
+			setBlocked(vm, "VirtualMachineDrift", "The VirtualMachine no longer selects the GPU qualification node.")
+			return false, nil
+		}
+		if architecture != "amd64" {
+			setBlocked(vm, "InvalidImage", "The GPU qualification node requires the amd64 image.")
+			return false, nil
+		}
+	}
 
 	key := client.ObjectKey{Namespace: vm.Namespace, Name: rootVolumeName(vm)}
 	volume, err := read(ctx, r.Reader, key, &cdi.DataVolume{})
@@ -136,7 +148,7 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 		setStorageBlocked(vm, "RootClaimConflict", "A pre-existing claim occupies the root disk name.")
 		return false, nil
 	case volume == nil:
-		storage, err := r.resolveStorage(ctx, vm.Spec.Storage, "")
+		storage, err := r.resolveStorage(ctx, vm, "")
 		if err != nil {
 			return false, err
 		}
@@ -172,7 +184,7 @@ func (r *Reconciler) reconcileResources(ctx context.Context, vm *vmv1.OpenKubesV
 	}
 
 	if native == nil || !matchesStrategy(native, desiredStrategy(vm)) {
-		reason, message, err := r.validateVolumeStorage(ctx, vm.Spec.Storage, volume)
+		reason, message, err := r.validateVolumeStorage(ctx, vm, volume)
 		if err != nil {
 			return false, err
 		}
