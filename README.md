@@ -64,6 +64,32 @@ The `Pod` profile uses masquerade and exposes SSH through authorized KubeVirt ac
 
 To remove the VM, request `Stopped`, explicitly set `deletionProtection: false`, wait for the current generation's `Stopped=True` condition, then use `kubectl delete okvm`. The DataVolume and PVC stay in the namespace for operator recovery. Name reuse is blocked while the retained disk occupies that VM name. Treat namespace deletion and removal of retained storage as separate data-destruction operations.
 
+#### Permanently delete a DEV VM and its disks
+
+```bash
+make vm-delete INFRA_CONTEXT=dev-infra NAMESPACE=vm-lab NAME=ubuntu-demo
+```
+
+**This command permanently removes the VM's exclusively owned disks without a
+prompt.** It waits for the current stopped condition, clears ordinary deletion
+protection, requests VM deletion, and waits for the owned storage to disappear.
+BYOH admission protection still applies.
+
+Use the target only in a DEV namespace with exclusive VM disks. Keep attachments
+and clones of these disks quiescent throughout teardown. The target verifies
+ownership UIDs and checks for namespace consumers and cross-namespace clone
+sources. A bound disk
+requires a verified PV with the `Delete` reclaim policy, such as the Hetzner
+single-replica qualification class. For `Retain` storage use the manual,
+disk-retaining procedure above.
+
+The DEV operator needs permission to patch and delete the VM, delete the
+owned DataVolumes and PVCs, and manage the temporary teardown ConfigMap.
+Read access is required for related KubeVirt VMs, VMIs, Pods, and bound PVs,
+including listing DataVolumes and PVCs across namespaces for clone checks.
+Rerun an interrupted command with the same context, namespace and name. The
+ConfigMap tracks the original resource UIDs until cleanup completes.
+
 ### Protect BYOH VM identities
 
 Before enrollment, configure the guest network and record the UIDs of each ready VM, VMI, launcher and root disk. Enable the Helm values `byohProtection.namespace` and `byohProtection.names` for exactly that group of guests. Set `byohProtection.kubevirtNamespace` if KubeVirt uses a different namespace. Verify server-side denial of native halt, delete, eviction and replacement before handing the guests to BYOH.

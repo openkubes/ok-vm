@@ -41,6 +41,12 @@ if (
   vm-list)
     "${kube[@]}" get "$resource"
     ;;
+  vm-delete)
+    name=${NAME:-}
+    [[ ${#name} -le 58 && $name =~ ^[a-z]([-a-z0-9]*[a-z0-9])?$ ]] ||
+      fail "Set NAME to an OpenKubesVM name."
+    exec python3 scripts/dev-vm-delete.py "$INFRA_CONTEXT" "$namespace" "$name"
+    ;;
   vm-get|vm-start|vm-stop|vm-wait)
     vm=${VM:-}
     [[ ${#vm} -le 58 && $vm =~ ^[a-z]([-a-z0-9]*[a-z0-9])?$ ]] ||
