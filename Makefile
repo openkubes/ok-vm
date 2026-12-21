@@ -24,3 +24,7 @@ integration:
 
 build:
 	$(GO) build -trimpath -o bin/manager ./cmd/manager
+
+.PHONY: vm-create vm-list vm-get vm-start vm-stop vm-wait
+vm-create vm-list vm-get vm-start vm-stop vm-wait:
+	@bash scripts/dev-vm.sh $@
