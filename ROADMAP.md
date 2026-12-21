@@ -16,3 +16,8 @@ For Hetzner, WP2 and WP3 may use the explicitly enabled [OK-136 single-replica d
 WP4 also requires key-only SSH from the operator through stable endpoints, guest access to the management API, management and worker access to the workload Kubernetes API, and bidirectional traffic on stable guest addresses for the selected Kubernetes network. Check existing address allocations before creating qualification Services. Record TLS transport probes separately from checks against the enrolled cluster's API.
 
 The storage interface is defined by [ADR-Platform-009](https://github.com/openkubes/openkubes/blob/main/architecture/decisions/ADR-Platform-009-storage-contract.md) and implemented by [ok-storage](https://github.com/openkubes/ok-storage). The stable profiles are `ok-storage-block`, `ok-storage-shared` and `ok-storage-local`. The experimental OpenEBS local-quota profile is outside the stable contract.
+
+## Deferred CLI integration
+
+- **Native VM lifecycle in OK CLI.** Keep `ok` focused on Kubernetes cluster lifecycle for now. Use declarative OpenKubesVM manifests, kubectl and the DEV Make targets. Revisit `ok vm` when operator demand justifies a native interface to the existing OK-VM API.
+- **Read-only OK-VM visibility in OK Fleet.** Revisit showing OpenKubesVM intent, status and verified ownership alongside native KubeVirt observations after the `ok2` release freeze. Preserve the enforced read-only request policy.
