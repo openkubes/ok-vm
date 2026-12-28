@@ -11,18 +11,33 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test documentation classification
+        run: python3 scripts/test-process-group.py 60 python3 -B .github/scripts/test_docs_only.py
+      - name: Classify changes and check allowlisted documentation
+        id: scope
+        run: python3 -B .github/scripts/docs_only.py
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: steps.scope.outputs.docs_only != 'true'
         with:
           go-version-file: go.mod
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        if: steps.scope.outputs.docs_only != 'true'
         with:
           version: v3.19.0
       - name: Check generated API and dependencies
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           make generate
           go mod tidy
           git diff --exit-code
       - run: make test build
+        if: steps.scope.outputs.docs_only != 'true'
       - run: helm lint charts/ok-vm --strict --set 'managedNamespaces[0]=ok-vm-test'
+        if: steps.scope.outputs.docs_only != 'true'
       - run: make integration
+        if: steps.scope.outputs.docs_only != 'true'
       - run: helm package charts/ok-vm
+        if: steps.scope.outputs.docs_only != 'true'
